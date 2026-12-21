@@ -21,3 +21,6 @@ Thumbs.db
 
 # Secrets
 .env
+
+# Personal study notes (not part of the project deliverable)
+notes/
