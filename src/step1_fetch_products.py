@@ -1,32 +1,34 @@
 """
-STEP 1 - Download food products sold in Greece from Open Food Facts
+STEP 1 - Build the dataset from the Open Food Facts full CSV export
 ===================================================================
 
-Project question:
-    Can we estimate a product's Nutri-Score (A-E) WITHOUT its nutrition table,
-    using only its ingredient list?
+Project question (agreed with the course tutors):
+    Predict a product's Nutri-Score (A-E) ONLY from its ingredient list (text).
+
+Why the CSV export and not the search API?
+    The search API returned "503 Service Temporarily Unavailable" (overloaded servers)
+    and allows only ~10 requests per minute. For large amounts of data, Open Food Facts
+    publishes a nightly export of the WHOLE database as one compressed CSV
+    (~0.9 GB compressed, ~9 GB uncompressed, tab-separated, UTF-8).
+    One download, no rate limits, and it does not load their search servers.
 
 What this script does:
-    1. Calls the Open Food Facts search API (v2) for products sold in Greece.
-    2. Saves every page of results as a JSON file in data/raw/off_pages/
-       (so if you run it again, pages already downloaded are NOT requested again).
-    3. Builds one table (one row per product) and saves it as data/raw/products_greece.csv
-    4. Prints a short summary: how many products, how many have a Nutri-Score,
-       an ingredient list, and nutrition values.
+    1. Downloads the export to data/raw/ (only once; skipped if the file exists).
+    2. Reads it in chunks of 100,000 rows WITHOUT decompressing it to disk,
+       keeping only the columns we need (memory-friendly).
+    3. Keeps products that have a Nutri-Score A-E and an ENGLISH ingredient list.
+    4. Caps each grade at MAX_PER_GRADE products (random sample) to keep training fast.
+    5. Saves data/raw/products_en.csv and prints a summary.
 
-API rules we respect (see the Open Food Facts API documentation):
-    - At most 10 search requests per minute  -> we wait 7 seconds between pages.
-    - A custom User-Agent "AppName/Version (ContactEmail)" -> set YOUR email below.
-    - Ask only for the fields we need (the "fields" parameter).
-
-How to run:
-    1. Put your e-mail in CONTACT_EMAIL below.
-    2. python step1_fetch_products.py
-    (100 pages x 100 products = up to 10,000 products, about 12 minutes)
+How to run (from the repository root, with the virtual environment active):
+    python src/step1_fetch_products.py
+    Download: a few minutes (depends on your connection).
+    Reading the file: about 10-30 minutes. Progress is printed as it goes.
 """
 
-import json
-import time
+import csv
+import gzip
+import os
 from pathlib import Path
 
 import pandas as pd
@@ -35,129 +37,145 @@ import requests
 # ---------------------------------------------------------------------------
 # Settings
 # ---------------------------------------------------------------------------
-CONTACT_EMAIL = "your.email@example.com"          # <-- CHANGE THIS
-USER_AGENT = f"GreekNutriScoreML/0.1 ({CONTACT_EMAIL})"
+EXPORT_URL = "https://static.openfoodfacts.org/data/en.openfoodfacts.org.products.csv.gz"
 
-SEARCH_URL = "https://world.openfoodfacts.org/api/v2/search"
-COUNTRY = "en:greece"
-PAGE_SIZE = 100
-MAX_PAGES = 100                 # safety limit; raise it if Greece has more products
-SECONDS_BETWEEN_REQUESTS = 7    # 60 / 7 = about 8.5 requests per minute (< 10)
+# Identify ourselves politely (optional for this static file). You can set the
+# OFF_CONTACT_EMAIL environment variable so your e-mail is never stored in the code.
+CONTACT_EMAIL = os.environ.get("OFF_CONTACT_EMAIL", "anonymous")
+USER_AGENT = f"NutriScoreFromIngredients/0.3 ({CONTACT_EMAIL})"
 
 RAW_DIR = Path("data/raw")
-PAGES_DIR = RAW_DIR / "off_pages"
-OUTPUT_CSV = RAW_DIR / "products_greece.csv"
+EXPORT_FILE = RAW_DIR / "openfoodfacts_products.csv.gz"
+OUTPUT_CSV = RAW_DIR / "products_en.csv"
 
-# Only the fields we need (keeps the requests light for the servers)
-FIELDS = [
-    "code", "product_name", "brands", "categories_tags",
-    "ingredients_text", "ingredients_tags", "additives_tags",
-    "nutriments", "nutriscore_grade", "nova_group", "countries_tags",
-]
+GRADES = ["a", "b", "c", "d", "e"]
+MAX_PER_GRADE = 8000        # keep at most this many products per grade (random sample)
+CHUNK_SIZE = 100_000        # rows read at a time
+RANDOM_STATE = 42           # makes the random sample reproducible
 
-# Nutrition values per 100 g that we keep from the "nutriments" object
-NUTRIENTS = [
-    "energy-kcal_100g", "fat_100g", "saturated-fat_100g", "carbohydrates_100g",
-    "sugars_100g", "fiber_100g", "proteins_100g", "salt_100g",
-]
-
-
-def fetch_page(page: int) -> dict:
-    """Return one page of search results, from the local cache or from the API.
-
-    Each page is saved to data/raw/off_pages/page_XXX.json the first time,
-    so re-running the script never downloads the same page twice.
-    """
-    cache_file = PAGES_DIR / f"page_{page:03d}.json"
-    if cache_file.exists():
-        return json.loads(cache_file.read_text(encoding="utf-8"))
-
-    params = {
-        "countries_tags": COUNTRY,
-        "fields": ",".join(FIELDS),
-        "page_size": PAGE_SIZE,
-        "page": page,
-    }
-    headers = {"User-Agent": USER_AGENT}
-
-    # Try up to 3 times: the public API sometimes fails temporarily.
-    for attempt in range(1, 4):
-        try:
-            response = requests.get(SEARCH_URL, params=params, headers=headers, timeout=60)
-            response.raise_for_status()
-            data = response.json()
-            cache_file.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-            time.sleep(SECONDS_BETWEEN_REQUESTS)          # respect the rate limit
-            return data
-        except (requests.RequestException, ValueError) as error:
-            wait = 30 * attempt
-            print(f"  page {page}: attempt {attempt} failed ({error}). Waiting {wait}s...")
-            time.sleep(wait)
-
-    raise RuntimeError(f"Could not download page {page} after 3 attempts.")
+# Used only if the export has no language column: products sold in these countries
+# are likely to have an English ingredient list.
+ENGLISH_COUNTRIES = ("en:united-kingdom", "en:united-states", "en:ireland",
+                     "en:canada", "en:australia", "en:new-zealand")
+COMMON_ENGLISH_WORDS = (" sugar", " salt", " water", " flour", " milk", " oil",
+                        " and ", " contains", " natural flavo")
 
 
-def flatten(product: dict) -> dict:
-    """Turn one product (nested JSON) into one flat row for the table."""
-    nutriments = product.get("nutriments") or {}
-    row = {
-        "code": product.get("code"),
-        "product_name": product.get("product_name"),
-        "brands": product.get("brands"),
-        "nutriscore_grade": product.get("nutriscore_grade"),
-        "nova_group": product.get("nova_group"),
-        "ingredients_text": product.get("ingredients_text"),
-        # Lists are stored as text separated by "|" so they fit in a CSV cell.
-        # ingredients_tags are NORMALISED by Open Food Facts (e.g. "en:sugar"),
-        # so the same ingredient has the same name whatever the label's language.
-        "ingredients_tags": "|".join(product.get("ingredients_tags") or []),
-        "additives_tags": "|".join(product.get("additives_tags") or []),
-        "categories_tags": "|".join(product.get("categories_tags") or []),
-    }
-    for nutrient in NUTRIENTS:
-        row[nutrient] = nutriments.get(nutrient)
-    return row
+def download_export() -> None:
+    """Download the full CSV export once, showing progress. Skips if already present."""
+    RAW_DIR.mkdir(parents=True, exist_ok=True)
+    if EXPORT_FILE.exists():
+        size_gb = EXPORT_FILE.stat().st_size / 1e9
+        print(f"Export already downloaded: {EXPORT_FILE} ({size_gb:.2f} GB)")
+        return
+
+    partial = EXPORT_FILE.with_suffix(".part")
+    print(f"Downloading {EXPORT_URL}")
+    with requests.get(EXPORT_URL, headers={"User-Agent": USER_AGENT},
+                      stream=True, timeout=60) as response:
+        response.raise_for_status()
+        total = int(response.headers.get("content-length", 0))
+        done, next_report = 0, 0
+        with open(partial, "wb") as file:
+            for block in response.iter_content(chunk_size=1024 * 1024):   # 1 MB at a time
+                file.write(block)
+                done += len(block)
+                if done >= next_report:
+                    pct = f" ({done / total:.0%})" if total else ""
+                    print(f"  {done / 1e9:.2f} GB downloaded{pct}")
+                    next_report += 100 * 1024 * 1024                     # every 100 MB
+    partial.rename(EXPORT_FILE)      # rename only when complete: no half files
+    print("Download finished.")
+
+
+def read_header() -> list[str]:
+    """Return the column names (first line) of the export."""
+    with gzip.open(EXPORT_FILE, "rt", encoding="utf-8") as file:
+        return file.readline().rstrip("\n").split("\t")
+
+
+def looks_english(text: pd.Series) -> pd.Series:
+    """Rough check that an ingredient list is written in English (fallback only)."""
+    lower = " " + text.str.lower()
+    return lower.apply(lambda t: any(word in t for word in COMMON_ENGLISH_WORDS))
 
 
 def main() -> None:
-    PAGES_DIR.mkdir(parents=True, exist_ok=True)
-    if "example.com" in CONTACT_EMAIL:
-        print("Please put your own e-mail in CONTACT_EMAIL first (API rule).")
-        return
+    """Download the export, filter it chunk by chunk, sample, save and summarise."""
+    download_export()
 
-    rows = []
-    for page in range(1, MAX_PAGES + 1):
-        data = fetch_page(page)
-        products = data.get("products", [])
-        if page == 1:
-            print(f"Open Food Facts reports {data.get('count')} products sold in Greece.")
-        if not products:
-            print(f"Page {page} is empty -> all products downloaded.")
-            break
-        rows.extend(flatten(p) for p in products)
-        print(f"  page {page}: {len(products)} products (total so far: {len(rows)})")
+    header = read_header()
+    print(f"\nThe export has {len(header)} columns.")
 
-    df = pd.DataFrame(rows).drop_duplicates(subset="code")
+    # Pick the ingredient-text column and how to recognise English.
+    if "ingredients_text_en" in header:
+        text_col, strategy = "ingredients_text_en", "column ingredients_text_en"
+    elif "lang" in header:
+        text_col, strategy = "ingredients_text", "lang == 'en'"
+    else:
+        text_col, strategy = "ingredients_text", "English-speaking countries + English words"
+    print(f"Ingredient text from '{text_col}'; English detected by: {strategy}")
+
+    wanted = ["code", "product_name", "brands", "brands_tags", "nutriscore_grade",
+              "additives_tags", "categories_tags", "countries_tags", "lang", text_col]
+    usecols = [c for c in wanted if c in header]
+    missing = [c for c in wanted if c not in header]
+    if missing:
+        print(f"(Columns not in this export, skipped: {missing})")
+
+    kept_parts = []
+    rows_read = 0
+    reader = pd.read_csv(
+        EXPORT_FILE, sep="\t", usecols=usecols, dtype=str, chunksize=CHUNK_SIZE,
+        quoting=csv.QUOTE_NONE,      # the export uses tabs, quotes are just text
+        on_bad_lines="skip",         # a few malformed lines exist; skip them
+        encoding="utf-8", compression="gzip",
+    )
+    for chunk in reader:
+        rows_read += len(chunk)
+        chunk = chunk[chunk["nutriscore_grade"].isin(GRADES)]
+        text = chunk[text_col].fillna("").str.strip()
+        chunk = chunk[text.str.len() > 0]
+
+        if strategy.startswith("lang"):
+            chunk = chunk[chunk["lang"] == "en"]
+        elif strategy.startswith("English-speaking"):
+            countries = chunk.get("countries_tags", pd.Series("", index=chunk.index)).fillna("")
+            sold_in_english_country = countries.apply(
+                lambda c: any(country in c for country in ENGLISH_COUNTRIES))
+            chunk = chunk[sold_in_english_country & looks_english(chunk[text_col].fillna(""))]
+
+        kept_parts.append(chunk)
+        kept_so_far = sum(len(p) for p in kept_parts)
+        print(f"  read {rows_read:>9,} rows | kept {kept_so_far:>7,}")
+
+    df = pd.concat(kept_parts, ignore_index=True).rename(columns={text_col: "ingredients_text"})
+    df = df.drop_duplicates(subset="code")
+    print(f"\nProducts with a grade A-E and an English ingredient list: {len(df):,}")
+    print(df["nutriscore_grade"].str.upper().value_counts().sort_index())
+
+    # Cap each grade with a reproducible random sample (keeps training fast).
+    df = (df.groupby("nutriscore_grade", group_keys=False)
+            .apply(lambda g: g.sample(min(len(g), MAX_PER_GRADE), random_state=RANDOM_STATE))
+            .reset_index(drop=True))
     df.to_csv(OUTPUT_CSV, index=False)
-    print(f"\nSaved {len(df)} unique products to {OUTPUT_CSV}")
 
-    # ---------------- Quick summary: what do we actually have? ----------------
-    has_grade = df["nutriscore_grade"].isin(list("abcde"))
-    has_ingredients = df["ingredients_tags"].str.len() > 0
-    has_nutrients = df[NUTRIENTS].notna().all(axis=1)
+    # ---------------- Summary ----------------
+    print(f"\nSaved {len(df):,} products (max {MAX_PER_GRADE:,} per grade) to {OUTPUT_CSV}")
+    print("\nProducts per grade in the saved file:")
+    print(df["nutriscore_grade"].str.upper().value_counts().sort_index())
 
-    print("\n=== What is in the data? ===")
-    print(f"Products with a Nutri-Score (A-E):        {has_grade.sum():>6} ({has_grade.mean():.0%})")
-    print(f"Products with an ingredient list:         {has_ingredients.sum():>6} ({has_ingredients.mean():.0%})")
-    print(f"Products with all 8 nutrition values:     {has_nutrients.sum():>6} ({has_nutrients.mean():.0%})")
-    print(f"Usable for the main question (grade + ingredients): "
-          f"{(has_grade & has_ingredients).sum()}")
+    brands = df["brands_tags"].fillna("")
+    print(f"\nProducts with a brand: {(brands.str.len() > 0).mean():.0%}")
+    print(f"Different brands:      {brands[brands.str.len() > 0].str.split(',').str[0].nunique():,}")
 
-    print("\nNutri-Score distribution (products that have one):")
-    print(df.loc[has_grade, "nutriscore_grade"].str.upper().value_counts().sort_index())
+    lengths = df["ingredients_text"].str.len()
+    print(f"Ingredient text length: median {lengths.median():.0f} characters")
 
-    print("\nOther values found in 'nutriscore_grade' (e.g. missing / not applicable):")
-    print(df.loc[~has_grade, "nutriscore_grade"].value_counts(dropna=False).head(10))
+    print("\nThree random examples:")
+    for _, row in df.sample(3, random_state=1).iterrows():
+        print(f"  [{row['nutriscore_grade'].upper()}] {row['product_name']} ({row['brands']})")
+        print(f"      {str(row['ingredients_text'])[:150]}...")
 
 
 if __name__ == "__main__":
