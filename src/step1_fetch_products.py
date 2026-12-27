@@ -155,8 +155,12 @@ def main() -> None:
     print(df["nutriscore_grade"].str.upper().value_counts().sort_index())
 
     # Cap each grade with a reproducible random sample (keeps training fast).
-    df = (df.groupby("nutriscore_grade", group_keys=False)
-            .apply(lambda g: g.sample(min(len(g), MAX_PER_GRADE), random_state=RANDOM_STATE))
+    # Shuffle all rows once (reproducibly), then keep the first MAX_PER_GRADE of each grade.
+    # (groupby(...).apply(...) is avoided on purpose: in pandas 3 it drops the
+    #  grouping column, which would lose nutriscore_grade.)
+    df = (df.sample(frac=1, random_state=RANDOM_STATE)
+            .groupby("nutriscore_grade")
+            .head(MAX_PER_GRADE)
             .reset_index(drop=True))
     df.to_csv(OUTPUT_CSV, index=False)
 

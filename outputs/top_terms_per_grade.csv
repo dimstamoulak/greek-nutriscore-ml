@@ -1,0 +1,61 @@
+grade,rank,term,chi2
+A,1,beans water,313.2
+A,2,beans,276.5
+A,3,tuna,150.7
+A,4,prepared,126.6
+A,5,durum,110.2
+A,6,tuna water,104.7
+A,7,peas water,97.9
+A,8,kidney beans,93.3
+A,9,kidney,92.2
+A,10,peas,89.7
+A,11,red kidney,75.6
+A,12,durum wheat,75.0
+B,1,milk vitamin,109.6
+B,2,palmitate vitamin,94.8
+B,3,d3,88.8
+B,4,vitamin d3,85.9
+B,5,coconut water,72.9
+B,6,palmitate and,67.4
+B,7,palmitate,63.1
+B,8,vitamin palmitate,62.8
+B,9,purified,61.4
+B,10,vitamin,58.4
+B,11,purified water,55.8
+B,12,d3 added,44.7
+C,1,potassium benzoate,45.9
+C,2,acid water,36.4
+C,3,aspartame,36.0
+C,4,aspartame potassium,32.7
+C,5,flour reduced,28.1
+C,6,water citric,27.9
+C,7,water caramel,24.6
+C,8,calcium propionate,24.1
+C,9,potassium citrate,23.4
+C,10,kombucha,22.4
+C,11,yeast,22.1
+C,12,flour malted,21.0
+D,1,cheese,133.1
+D,2,pasteurized milk,116.2
+D,3,enzymes,106.0
+D,4,salt enzymes,100.6
+D,5,milk cheese,80.1
+D,6,cheese culture,67.5
+D,7,pasteurized,63.4
+D,8,culture salt,61.0
+D,9,enzymes annatto,54.8
+D,10,annatto,51.8
+D,11,cranberries,49.5
+D,12,cheese cultures,48.7
+E,1,chocolate,416.4
+E,2,cocoa,388.8
+E,3,cocoa butter,301.6
+E,4,artificial,298.0
+E,5,palm,258.1
+E,6,lake,239.1
+E,7,butter,232.9
+E,8,lecithin,223.7
+E,9,milk chocolate,220.2
+E,10,soy lecithin,219.0
+E,11,chocolate sugar,213.6
+E,12,emulsifier,196.9
